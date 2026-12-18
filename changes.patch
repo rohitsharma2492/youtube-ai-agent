@@ -1,0 +1,323 @@
+diff --git a/cloud/src/app/(studio)/projects/[id]/_components/thumbnail-maker.tsx b/cloud/src/app/(studio)/projects/[id]/_components/thumbnail-maker.tsx
+new file mode 100644
+index 0000000..f9656e6
+--- /dev/null
++++ b/cloud/src/app/(studio)/projects/[id]/_components/thumbnail-maker.tsx
+@@ -0,0 +1,71 @@
++"use client";
++
++import { useRef, useState, useTransition } from "react";
++import { toast } from "sonner";
++import { Button } from "@/components/ui/button";
++import { setThumbnailAction } from "../thumbnail-actions";
++
++/** Drawn in the browser so Hindi text is shaped with the device's own fonts. */
++export function ThumbnailMaker({ projectId, title, imageUrl, published }: { projectId: string; title: string; imageUrl: string | null; published: boolean }) {
++  const canvas = useRef<HTMLCanvasElement>(null);
++  const [text, setText] = useState(title.slice(0, 40));
++  const [source, setSource] = useState(imageUrl);
++  const [preview, setPreview] = useState("");
++  const [pending, start] = useTransition();
++
++  const draw = () => {
++    const ctx = canvas.current?.getContext("2d");
++    if (!ctx || !source) return toast.error("Choose an image first.");
++    const img = new Image();
++    img.crossOrigin = "anonymous";
++    img.onload = () => {
++      const scale = Math.max(1280 / img.width, 720 / img.height);
++      ctx.drawImage(img, (1280 - img.width * scale) / 2, (720 - img.height * scale) / 2, img.width * scale, img.height * scale);
++      const shade = ctx.createLinearGradient(0, 300, 0, 720);
++      shade.addColorStop(0, "transparent");
++      shade.addColorStop(1, "rgba(0,0,0,.85)");
++      ctx.fillStyle = shade;
++      ctx.fillRect(0, 0, 1280, 720);
++      ctx.font = "bold 100px sans-serif";
++      ctx.fillStyle = "#ffe11a";
++      const lines: string[] = [""];
++      for (const word of text.split(/\s+/)) {
++        const next = `${lines[lines.length - 1]} ${word}`.trim();
++        if (ctx.measureText(next).width > 1180 && lines[lines.length - 1]) lines.push(word);
++        else lines[lines.length - 1] = next;
++      }
++      lines.slice(0, 3).reverse().forEach((line, i) => ctx.fillText(line, 50, 660 - i * 120, 1180));
++      try {
++        setPreview(canvas.current!.toDataURL("image/jpeg", 0.82));
++      } catch {
++        toast.error("This image can't be used. Upload it from your device instead.");
++      }
++    };
++    img.onerror = () => toast.error("Could not load the image. Upload one from your device.");
++    img.src = source;
++  };
++
++  const upload = () =>
++    start(async () => {
++      const result = await setThumbnailAction(projectId, preview);
++      if (result.ok) toast.success("Thumbnail set on YouTube.");
++      else toast.error(result.error);
++    });
++
++  return (
++    <div className="glass grid gap-2 rounded-xl border p-4 text-sm">
++      <h3 className="font-medium">Thumbnail</h3>
++      <input value={text} onChange={(e) => { setText(e.target.value); setPreview(""); }} className="rounded-md border bg-background px-3 py-2" />
++      <input type="file" accept="image/*" onChange={(e) => { const f = e.target.files?.[0]; if (f) { setSource(URL.createObjectURL(f)); setPreview(""); } }} />
++      <canvas ref={canvas} width={1280} height={720} className="w-full rounded-md border" />
++      <div className="flex flex-wrap gap-2">
++        <Button type="button" size="sm" onClick={draw}>Preview</Button>
++        <Button type="button" size="sm" onClick={upload} disabled={!preview || !published || pending}>
++          {pending ? "Uploading…" : "Approve & set on YouTube"}
++        </Button>
++        {preview ? <a href={preview} download="thumbnail.jpg" className="self-center underline">Download</a> : null}
++      </div>
++      {published ? null : <p className="text-muted-foreground">Publish the video first, then set the thumbnail.</p>}
++    </div>
++  );
++}
+diff --git a/cloud/src/app/(studio)/projects/[id]/page.tsx b/cloud/src/app/(studio)/projects/[id]/page.tsx
+index 205ea2f..0c392a1 100644
+--- a/cloud/src/app/(studio)/projects/[id]/page.tsx
++++ b/cloud/src/app/(studio)/projects/[id]/page.tsx
+@@ -4,6 +4,7 @@ import Link from "next/link";
+ import { notFound } from "next/navigation";
+ import { z } from "zod";
+ import { timeAgo } from "@/components/page-header";
++import { ThumbnailMaker } from "./_components/thumbnail-maker";
+ import { StatusBadge } from "@/components/status-badge";
+ import { cn } from "@/lib/utils";
+ import { RescheduleButton } from "@/components/reschedule-button";
+@@ -297,6 +298,12 @@ export default async function StudioPage({ params, searchParams }: Params) {
+               </CardContent>
+             </Card>
+           ) : null}
++          <ThumbnailMaker
++            projectId={project.id}
++            title={project.title ?? project.topic}
++            imageUrl={project.scenes[0]?.imageUrl ?? null}
++            published={Boolean(project.youtubeVideoId)}
++          />
+           <MetadataForm
+             projectId={project.id}
+             title={project.title ?? ""}
+diff --git a/cloud/src/app/(studio)/projects/[id]/thumbnail-actions.ts b/cloud/src/app/(studio)/projects/[id]/thumbnail-actions.ts
+new file mode 100644
+index 0000000..bee07ff
+--- /dev/null
++++ b/cloud/src/app/(studio)/projects/[id]/thumbnail-actions.ts
+@@ -0,0 +1,13 @@
++"use server";
++
++import { toActionResult, type ActionResult } from "@/lib/action";
++import { requireOperator } from "@/lib/auth";
++import { setYouTubeThumbnail } from "@/services/thumbnail";
++
++export async function setThumbnailAction(projectId: string, dataUrl: string): Promise<ActionResult> {
++  await requireOperator();
++  return toActionResult(async () => {
++    await setYouTubeThumbnail(projectId, dataUrl);
++    return null;
++  });
++}
+diff --git a/cloud/src/app/(studio)/trending/actions.ts b/cloud/src/app/(studio)/trending/actions.ts
+new file mode 100644
+index 0000000..70ea46e
+--- /dev/null
++++ b/cloud/src/app/(studio)/trending/actions.ts
+@@ -0,0 +1,15 @@
++"use server";
++
++import { redirect } from "next/navigation";
++import { requireOperator } from "@/lib/auth";
++import { createProject } from "@/services/projects";
++
++export async function makeFromTrendAction(form: FormData): Promise<void> {
++  await requireOperator();
++  const project = await createProject({
++    channelId: String(form.get("channelId")),
++    topic: `New original video on the subject of: ${String(form.get("topic")).slice(0, 400)}`,
++    format: form.get("format") === "LONG_FORM" ? "LONG_FORM" : "SHORT",
++  });
++  redirect(`/projects/${project.id}`);
++}
+diff --git a/cloud/src/app/(studio)/trending/page.tsx b/cloud/src/app/(studio)/trending/page.tsx
+new file mode 100644
+index 0000000..cb48319
+--- /dev/null
++++ b/cloud/src/app/(studio)/trending/page.tsx
+@@ -0,0 +1,62 @@
++import type { Metadata } from "next";
++import { Button } from "@/components/ui/button";
++import { requireOperator } from "@/lib/auth";
++import { errorMessage } from "@/lib/errors";
++import { prisma } from "@/lib/prisma";
++import { findTrending } from "@/services/trending";
++import { makeFromTrendAction } from "./actions";
++
++export const metadata: Metadata = { title: "Trending" };
++
++export default async function TrendingPage({ searchParams }: { searchParams: Promise<{ channel?: string; q?: string }> }) {
++  await requireOperator();
++  const { channel, q = "" } = await searchParams;
++  const channels = await prisma.channel.findMany({
++    where: { oauthRefreshTokenEnc: { not: null } },
++    select: { id: true, name: true },
++  });
++
++  let data: Awaited<ReturnType<typeof findTrending>> | null = null;
++  let error = "";
++  if (channel) {
++    try {
++      data = await findTrending(channel, q);
++    } catch (e) {
++      error = errorMessage(e);
++    }
++  }
++  const field = "rounded-md border bg-background px-3 py-2 text-sm";
++
++  return (
++    <div className="grid gap-4">
++      <h1 className="text-2xl font-semibold">Trending (last 7 days, India)</h1>
++      {channels.length === 0 ? <p>Connect a YouTube channel first (Channels page).</p> : null}
++      <form className="flex flex-wrap gap-2">
++        <select name="channel" defaultValue={channel} className={field}>
++          {channels.map((c) => (
++            <option key={c.id} value={c.id}>{c.name}</option>
++          ))}
++        </select>
++        <input name="q" defaultValue={q} placeholder="Topic (blank = channel niche)" className={field} />
++        <Button type="submit">Search</Button>
++      </form>
++      {error ? <p className="text-red-500">{error}</p> : null}
++      {data && data.videos.length === 0 ? <p>No videos found.</p> : null}
++      {data?.keywords.length ? <p className="text-sm text-muted-foreground">Common tags: {data.keywords.join(", ")}</p> : null}
++      {data?.videos.map((v) => (
++        <div key={v.id} className="glass grid gap-2 rounded-xl border p-3">
++          <a href={`https://youtu.be/${v.id}`} target="_blank" rel="noreferrer" className="font-medium hover:underline">{v.title}</a>
++          <p className="text-sm text-muted-foreground">
++            {v.channel} · {v.views.toLocaleString("en-IN")} views · {v.viewsPerHour.toLocaleString("en-IN")}/hour
++          </p>
++          <form action={makeFromTrendAction} className="flex gap-2">
++            <input type="hidden" name="channelId" value={channel} />
++            <input type="hidden" name="topic" value={v.title} />
++            <Button type="submit" size="sm" name="format" value="SHORT">Make Short</Button>
++            <Button type="submit" size="sm" variant="ghost" name="format" value="LONG_FORM">Make Long</Button>
++          </form>
++        </div>
++      ))}
++    </div>
++  );
++}
+diff --git a/cloud/src/components/app-nav.tsx b/cloud/src/components/app-nav.tsx
+index f9b2a45..bac3cba 100644
+--- a/cloud/src/components/app-nav.tsx
++++ b/cloud/src/components/app-nav.tsx
+@@ -11,6 +11,7 @@ const LINKS = [
+   { href: "/edit-lab", label: "Edit Lab", match: (p: string) => p.startsWith("/edit-lab") },
+   { href: "/growth-lab", label: "Growth Lab", match: (p: string) => p.startsWith("/growth-lab") },
+   { href: "/research", label: "Research", match: (p: string) => p.startsWith("/research") },
++  { href: "/trending", label: "Trending", match: (p: string) => p.startsWith("/trending") },
+   { href: "/clips", label: "Clips", match: (p: string) => p.startsWith("/clips") },
+ ];
+ 
+diff --git a/cloud/src/services/thumbnail.ts b/cloud/src/services/thumbnail.ts
+new file mode 100644
+index 0000000..4cf0185
+--- /dev/null
++++ b/cloud/src/services/thumbnail.ts
+@@ -0,0 +1,23 @@
++import { PipelineError } from "@/lib/errors";
++import { prisma } from "@/lib/prisma";
++import { getChannelAccessToken } from "./youtube";
++
++/** Set a JPEG as the custom thumbnail of a published video (channel must be phone verified). */
++export async function setYouTubeThumbnail(projectId: string, dataUrl: string): Promise<void> {
++  const base64 = /^data:image\/jpeg;base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl)?.[1];
++  if (!base64) throw new PipelineError("CONFLICT", "Make a thumbnail preview first.");
++  const bytes = Buffer.from(base64, "base64");
++  if (bytes.length > 900_000) throw new PipelineError("CONFLICT", "Thumbnail is too large; use a simpler image.");
++
++  const project = await prisma.videoProject.findUnique({ where: { id: projectId }, include: { channel: true } });
++  if (!project?.youtubeVideoId) throw new PipelineError("CONFLICT", "Publish the video before setting its thumbnail.");
++  const token = await getChannelAccessToken(project.channel);
++  const res = await fetch(`https://www.googleapis.com/upload/youtube/v3/thumbnails/set?videoId=${encodeURIComponent(project.youtubeVideoId)}`, {
++    method: "POST",
++    headers: { Authorization: `Bearer ${token}`, "Content-Type": "image/jpeg" },
++    body: new Uint8Array(bytes),
++    signal: AbortSignal.timeout(60_000),
++  });
++  if (res.status === 403) throw new PipelineError("PROVIDER", "YouTube refused: verify your channel's phone number at youtube.com/verify.");
++  if (!res.ok) throw new PipelineError("PROVIDER", `YouTube thumbnail upload failed (${res.status}).`);
++}
+diff --git a/cloud/src/services/trending.ts b/cloud/src/services/trending.ts
+new file mode 100644
+index 0000000..76d0bc4
+--- /dev/null
++++ b/cloud/src/services/trending.ts
+@@ -0,0 +1,66 @@
++import { PipelineError } from "@/lib/errors";
++import { prisma } from "@/lib/prisma";
++import { getChannelAccessToken } from "./youtube";
++
++/**
++ * Most-viewed videos of the last 7 days for a search phrase.
++ * Costs about 101 YouTube API quota units per lookup (search.list 100 + videos.list 1).
++ */
++export interface TrendingVideo {
++  id: string;
++  title: string;
++  channel: string;
++  views: number;
++  viewsPerHour: number;
++  tags: string[];
++}
++
++async function get<T>(path: string, params: Record<string, string>, token: string): Promise<T> {
++  const res = await fetch(`https://www.googleapis.com/youtube/v3/${path}?${new URLSearchParams(params)}`, {
++    headers: { Authorization: `Bearer ${token}` },
++    signal: AbortSignal.timeout(20_000),
++  });
++  if (!res.ok) throw new PipelineError("PROVIDER", `YouTube ${path} failed (${res.status}).`);
++  return (await res.json()) as T;
++}
++
++export async function findTrending(channelId: string, query: string): Promise<{ videos: TrendingVideo[]; keywords: string[] }> {
++  const channel = await prisma.channel.findUnique({ where: { id: channelId } });
++  if (!channel) throw new PipelineError("NOT_FOUND", "Channel not found.");
++  const token = await getChannelAccessToken(channel);
++  const q = (query.trim() || channel.niche).slice(0, 100);
++
++  const found = await get<{ items?: { id: { videoId?: string } }[] }>(
++    "search",
++    {
++      part: "id",
++      type: "video",
++      order: "viewCount",
++      maxResults: "20",
++      q,
++      regionCode: "IN",
++      relevanceLanguage: channel.language.slice(0, 2),
++      publishedAfter: new Date(Date.now() - 7 * 86_400_000).toISOString(),
++    },
++    token,
++  );
++  const ids = (found.items ?? []).flatMap((i) => i.id.videoId ?? []);
++  if (!ids.length) return { videos: [], keywords: [] };
++
++  const details = await get<{
++    items?: { id: string; snippet: { title: string; channelTitle: string; publishedAt: string; tags?: string[] }; statistics: { viewCount?: string } }[];
++  }>("videos", { part: "snippet,statistics", id: ids.join(",") }, token);
++
++  const videos = (details.items ?? [])
++    .map((v) => {
++      const views = Number(v.statistics.viewCount ?? 0);
++      const hours = Math.max(1, (Date.now() - Date.parse(v.snippet.publishedAt)) / 3_600_000);
++      return { id: v.id, title: v.snippet.title, channel: v.snippet.channelTitle, views, viewsPerHour: Math.round(views / hours), tags: v.snippet.tags ?? [] };
++    })
++    .sort((a, b) => b.viewsPerHour - a.viewsPerHour);
++
++  const counts = new Map<string, number>();
++  for (const v of videos) for (const t of new Set(v.tags.map((x) => x.toLowerCase()))) counts.set(t, (counts.get(t) ?? 0) + 1);
++  const keywords = [...counts].filter(([, n]) => n > 1).sort((a, b) => b[1] - a[1]).slice(0, 20).map(([t]) => t);
++  return { videos, keywords };
++}
