@@ -4,6 +4,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { z } from "zod";
 import { timeAgo } from "@/components/page-header";
+import { ThumbnailMaker } from "./_components/thumbnail-maker";
 import { StatusBadge } from "@/components/status-badge";
 import { cn } from "@/lib/utils";
 import { RescheduleButton } from "@/components/reschedule-button";
@@ -297,6 +298,12 @@ export default async function StudioPage({ params, searchParams }: Params) {
               </CardContent>
             </Card>
           ) : null}
+          <ThumbnailMaker
+            projectId={project.id}
+            title={project.title ?? project.topic}
+            imageUrl={project.scenes[0]?.imageUrl ?? null}
+            published={Boolean(project.youtubeVideoId)}
+          />
           <MetadataForm
             projectId={project.id}
             title={project.title ?? ""}
